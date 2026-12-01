@@ -94,3 +94,41 @@ def test_redact_without_text_draws_black_only():
 ])
 def test_redact_rejects_bad_input(payload):
     assert client.post("/redact", json=payload).status_code == 400
+
+
+def make_pdf_with_extras() -> bytes:
+    """A PDF that names Jane DOE outside the page text too: bookmark, page label, form field, note,
+    link, attached file and XMP metadata."""
+    doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
+    page = doc[0]
+    doc.set_toc([[1, "Jane DOE 11/2025", 1]])
+    doc.set_page_labels([{"startpage": 0, "prefix": "DOE-", "style": "D"}])
+    doc.set_xml_metadata("<x:xmpmeta xmlns:x='adobe:ns:meta/'>Jane DOE</x:xmpmeta>")
+    for name, value, top in (("employee", "Jane DOE", 200), ("hours", "151.67", 230)):
+        field = pymupdf.Widget()
+        field.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        field.field_name, field.field_value = name, value
+        field.rect = pymupdf.Rect(72, top, 300, top + 20)
+        page.add_widget(field)
+    page.add_text_annot((400, 100), "Checked with Jane DOE")
+    link = {"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(72, 90, 300, 104), "uri": "mailto:jane.doe@example.com"}
+    page.insert_link(link)
+    doc.embfile_add("doe.txt", b"Jane DOE", filename="doe.txt")
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_redact_removes_bookmarks_fields_and_attachments():
+    data = make_pdf_with_extras()
+    got = layout(data)
+    text, boxes = got["text"], []
+    for start in (text.index("Jane DOE"), text.rindex("Jane DOE")):
+        boxes.append(box(got["chars"], start, start + len("Jane DOE"), texts=["[Person]"]))
+    red = redact(data, boxes)
+    assert red.get_toc() == [] and red[0].get_label() == "" and red.get_xml_metadata() == ""
+    assert red.embfile_count() == 0 and red[0].get_links() == []
+    assert not list(red[0].annots()) and not list(red[0].widgets())
+    assert b"DOE" not in red.tobytes(garbage=4, expand=255)
+    # The value of the field that was not redacted stays readable on the page.
+    assert "151.67" in red[0].get_text()

@@ -27,6 +27,8 @@ MIN_FONT_SIZE = 3
 
 
 def open_pdf(data: bytes) -> pymupdf.Document:
+    """The PDF with its form fields and annotations turned into page content, so that redacting their text removes
+    it. /layout and /redact both open the PDF here, so the boxes found on the one match the page of the other."""
     try:
         doc = pymupdf.open(stream=data, filetype="pdf")
     except Exception:
@@ -34,6 +36,7 @@ def open_pdf(data: bytes) -> pymupdf.Document:
     if doc.needs_pass:
         doc.close()
         raise HTTPException(400, "password-protected PDF")
+    doc.bake()
     return doc
 
 
@@ -97,7 +100,7 @@ def fit(texts: list[str], rect: pymupdf.Rect) -> tuple[str | None, float]:
 
 def redact(data: bytes, boxes: list[Box]) -> bytes:
     """The text under each rectangle is removed from the file (not just painted over) and a black rectangle is drawn
-    in its place, with one of the box's texts on it when it fits. Metadata is cleared."""
+    in its place, with one of the box's texts on it when it fits. Bookmarks and metadata are removed too."""
     doc = open_pdf(data)
     try:
         labels = []
@@ -119,8 +122,11 @@ def redact(data: bytes, boxes: list[Box]) -> bytes:
             # Centred; baseline at mid-height plus a third of the size (cap height).
             origin = pymupdf.Point((rect.x0 + rect.x1 - width) / 2, (rect.y0 + rect.y1) / 2 + size * 0.35)
             doc[pno].insert_text(origin, text, fontname=FONT, fontsize=size, color=(1, 1, 1))
-        doc.set_metadata({})
-        doc.del_xml_metadata()
+        # Text outside the page content is never redacted, so it is removed: bookmarks, page labels, metadata,
+        # attached and embedded files, links, JavaScript and thumbnails.
+        doc.set_toc([])
+        doc.set_page_labels([])
+        doc.scrub(clean_pages=False, hidden_text=False)
         return doc.tobytes(garbage=4, deflate=True)
     finally:
         doc.close()
