@@ -87,7 +87,7 @@ def keep_keys(doc: pymupdf.Document, xref: int, keys: set[str]):
 def keep_only_drawing(doc: pymupdf.Document, keep_layers: bool):
     """Every object keeps only what draws the pages. The catalog keeps the page tree and, if asked, which layers are
     shown; the document information goes. Pages take in what they inherit from the page tree, which keeps its
-    structure only. Images and forms keep their drawing keys, layers what decides whether they are shown."""
+    structure only. Images and forms keep their drawing keys, and layers only what decides whether they are shown."""
     catalog = doc.pdf_catalog()
     layers = doc.xref_get_key(catalog, "OCProperties/OCGs")
     state = [(key, doc.xref_get_key(catalog, f"OCProperties/D/{key}")) for key in LAYER_STATE_KEYS]
@@ -111,7 +111,7 @@ def keep_only_drawing(doc: pymupdf.Document, keep_layers: bool):
             keep_keys(doc, xref, XOBJECT_KEYS)
         elif kind == "/OCG":
             keep_keys(doc, xref, LAYER_KEYS)
-            # Numbered, otherwise layers left alike would be merged into one when the file is written.
+            # Numbered, so that layers which would otherwise be identical are not merged when the file is written.
             doc.xref_set_key(xref, "Name", f"(Layer {xref})")
             view = doc.xref_get_key(xref, "Usage/View/ViewState")
             doc.xref_set_key(xref, "Usage", f"<< /View << /ViewState {view[1]} >> >>" if view[0] == "name" else "null")
