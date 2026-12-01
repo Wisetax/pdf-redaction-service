@@ -6,8 +6,7 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
-import server
-from server import app
+from server import app, off_page_text
 
 client = TestClient(app)
 LINES = ["Agreement between Jane DOE and the company", "NORTHWIND WORKSHOPS, represented by its manager."]
@@ -232,7 +231,9 @@ def test_redact_keeps_hidden_layers_hidden():
     data = doc.tobytes()
     response = client.post("/redact", json={"pdf": base64.b64encode(data).decode(), "boxes": []})
     assert pixels(response.content) == pixels(data)
-    assert_nowhere(pymupdf.open(stream=response.content, filetype="pdf"), b"French")
+    red = pymupdf.open(stream=response.content, filetype="pdf")
+    assert_nowhere(red, b"French")
+    assert_nowhere(red, b"English")
 
 
 @pytest.mark.parametrize("inherited", [False, True])
@@ -251,6 +252,7 @@ def test_redact_leaves_no_copy_of_a_form_on_the_pages_that_do_not_draw_it(inheri
         doc.xref_set_key(int(doc.xref_get_key(doc.pdf_catalog(), "Pages")[1].split()[0]), "Resources", f"{shared} 0 R")
     xref = doc[1].get_contents()[-1]
     doc.update_stream(xref, doc.xref_stream(xref) + b"\nq /Client Do Q\n")
+    assert "Jane DOE" in layout(doc.tobytes())["text"]
     assert_nowhere(redact_every(doc.tobytes(), "Jane DOE"), b"DOE")
 
 
@@ -268,15 +270,15 @@ def test_redact_leaves_the_content_alone_when_an_inline_image_hides_where_it_end
 
 
 def test_off_page_text_is_redacted_one_run_of_characters_at_a_time():
-    """Redacting costs about the square of the number of rectangles: one per character took close to a minute on a
-    single page."""
+    """One rectangle per run of characters, not per character: redaction time grows with the square of the number of
+    rectangles."""
     doc = pymupdf.open()
     page = doc.new_page(width=842, height=595)
     for i in range(40):
         for x in (36, 456):
             page.insert_text((x, 40 + 12 * i), f"Line {i} for Jane DOE, amount 1 234.56 EUR", fontsize=9)
     page.set_cropbox(pymupdf.Rect(0, 0, 421, 595))
-    assert len(server.off_page_text(page)) == 40
+    assert len(off_page_text(page)) == 40
 
 
 def test_redact_removes_the_text_outside_the_page():
