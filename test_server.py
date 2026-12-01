@@ -6,6 +6,7 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
+import server
 from server import app
 
 client = TestClient(app)
@@ -215,6 +216,67 @@ def test_layout_sees_the_text_of_a_hidden_layer():
     data = doc.tobytes()
     assert "Initialled by Jane DOE" in layout(data)["text"]
     assert_nowhere(redact_every(data, "Jane DOE"), b"DOE")
+
+
+def pixels(data: bytes) -> list[bytes]:
+    return [page.get_pixmap(dpi=50).samples for page in pymupdf.open(stream=data, filetype="pdf")]
+
+
+def test_redact_keeps_hidden_layers_hidden():
+    """Layers are shown to /layout only: the output looks like the input, and the layers' names are gone."""
+    doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
+    shown, hidden = doc.add_ocg("French", on=True), doc.add_ocg("English", on=False)
+    doc[0].insert_text((72, 300), "Montant total", fontsize=14, oc=shown)
+    doc[0].insert_text((72, 300), "Total amount", fontsize=14, oc=hidden)
+    doc[0].draw_rect(pymupdf.Rect(50, 400, 545, 792), fill=(0.2, 0.2, 0.2), oc=hidden)
+    data = doc.tobytes()
+    response = client.post("/redact", json={"pdf": base64.b64encode(data).decode(), "boxes": []})
+    assert pixels(response.content) == pixels(data)
+    assert_nowhere(pymupdf.open(stream=response.content, filetype="pdf"), b"French")
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_redact_leaves_no_copy_of_a_form_on_the_pages_that_do_not_draw_it(inherited):
+    """A form drawn on the second page only, in resources shared by both pages or inherited from the page tree. The
+    first page has nothing to redact."""
+    doc = pymupdf.open(stream=make_pdf(lines=["NORTHWIND WORKSHOPS"], pages=2), filetype="pdf")
+    font, name = doc[0].get_fonts()[0][0], doc[0].get_fonts()[0][4]
+    fonts = f"<< /Font << /{name} {font} 0 R >> >>"
+    form = add_object(doc, f"<< /Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources {fonts} >>")
+    doc.update_stream(form, f"BT /{name} 11 Tf 72 500 Td (Client Jane DOE) Tj ET".encode())
+    shared = add_object(doc, f"<< /Font << /{name} {font} 0 R >> /XObject << /Client {form} 0 R >> >>")
+    for page in doc:
+        doc.xref_set_key(page.xref, "Resources", "null" if inherited else f"{shared} 0 R")
+    if inherited:
+        doc.xref_set_key(int(doc.xref_get_key(doc.pdf_catalog(), "Pages")[1].split()[0]), "Resources", f"{shared} 0 R")
+    xref = doc[1].get_contents()[-1]
+    doc.update_stream(xref, doc.xref_stream(xref) + b"\nq /Client Do Q\n")
+    assert_nowhere(redact_every(doc.tobytes(), "Jane DOE"), b"DOE")
+
+
+def test_redact_leaves_the_content_alone_when_an_inline_image_hides_where_it_ends():
+    """Image data that reads like the end of the image followed by an operator: removing that operator would damage
+    the image, so the content stays as it is."""
+    doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
+    data = bytes(range(60, 120)) + b"\nEI\n" + bytes(range(130, 160)) + b" EMC " + bytes(range(170, 230))
+    image = b"q 200 0 0 20 72 600 cm BI /W %d /H 1 /CS /G /BPC 8 ID " % len(data) + data + b"\nEI Q"
+    xref = doc[0].get_contents()[-1]
+    doc.update_stream(xref, doc.xref_stream(xref) + b"\n" + image + b"\n/P << /MCID 0 >> BDC EMC\n")
+    data = doc.tobytes()
+    response = client.post("/redact", json={"pdf": base64.b64encode(data).decode(), "boxes": []})
+    assert pixels(response.content) == pixels(data)
+
+
+def test_off_page_text_is_redacted_one_run_of_characters_at_a_time():
+    """Redacting costs about the square of the number of rectangles: one per character took close to a minute on a
+    single page."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=842, height=595)
+    for i in range(40):
+        for x in (36, 456):
+            page.insert_text((x, 40 + 12 * i), f"Line {i} for Jane DOE, amount 1 234.56 EUR", fontsize=9)
+    page.set_cropbox(pymupdf.Rect(0, 0, 421, 595))
+    assert len(server.off_page_text(page)) == 40
 
 
 def test_redact_removes_the_text_outside_the_page():
