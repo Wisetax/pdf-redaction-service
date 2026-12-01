@@ -28,11 +28,13 @@ MIN_FONT_SIZE = 3
 # The entries of the file that the pages need to be drawn. Every other entry of the catalog, page tree, pages, images
 # and forms is deleted: only page content is redacted, so text kept anywhere else (bookmarks, named destinations,
 # actions, structure tree, metadata, attached files) would stay in clear. Page content itself is never rewritten. The
-# layer settings (/OCProperties, /OC) stay, as they decide what is shown.
-CATALOG_KEYS = {"Type", "Pages", "OCProperties"}
+# layer settings (/OCProperties, /OC) and the output intents (/OutputIntents, the colour profile of the device
+# colours) stay, as they decide what is shown.
+CATALOG_KEYS = {"Type", "Pages", "OCProperties", "OutputIntents"}
 PAGE_KEYS = {"Type", "Parent", "Contents", "Resources", "MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox",
              "Rotate", "UserUnit", "Group"}
-PAGE_TREE_KEYS = {"Type", "Parent", "Kids", "Count"}
+# The page tree keeps what its pages inherit from it.
+PAGE_TREE_KEYS = {"Type", "Parent", "Kids", "Count", "Resources", "MediaBox", "CropBox", "Rotate"}
 XOBJECT_KEYS = {"Type", "Subtype", "Length", "Filter", "DecodeParms", "Width", "Height", "ColorSpace",
                 "BitsPerComponent", "Intent", "ImageMask", "Mask", "Decode", "Interpolate", "SMask", "SMaskInData",
                 "Matte", "FormType", "BBox", "Matrix", "Resources", "Group", "OC"}
@@ -78,7 +80,6 @@ def keep_keys(doc: pymupdf.Document, xref: int, keys: set[str]):
 
 def keep_only_drawing(doc: pymupdf.Document):
     """Deletes the entries of the file that do not draw the pages; see CATALOG_KEYS."""
-    doc.select(range(doc.page_count))  # pages take in what they inherit from the page tree
     keep_keys(doc, doc.pdf_catalog(), CATALOG_KEYS)
     doc.xref_set_key(-1, "Info", "null")
     pages = {page.xref for page in doc}

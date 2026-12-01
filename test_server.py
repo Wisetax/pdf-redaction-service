@@ -256,3 +256,34 @@ def test_annotation_in_a_hidden_layer_stays_hidden():
     red = redact(data, [])
     assert pixels(red) == pixels(pymupdf.open(stream=data, filetype="pdf"))
     assert_nowhere(red, b"ZULU")
+
+
+def test_pages_keep_what_they_inherit_from_the_page_tree():
+    """Font, image and page size held by the page tree, shared by several pages."""
+    doc = pymupdf.open()
+    doc.new_page()
+    font = add_object(doc, "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>")
+    image = add_object(doc, "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB "
+                            "/BitsPerComponent 8 >>", b"\xff\x00\x00" * 4)
+    tree = int(doc.xref_get_key(doc.pdf_catalog(), "Pages")[1].split()[0])
+    pages = []
+    for i in range(3):
+        drawing = f"q 200 0 0 200 100 400 cm /Im Do Q BT /F1 24 Tf 72 300 Td (Page {i}) Tj ET"
+        content = add_object(doc, "<<>>", drawing.encode())
+        pages.append(add_object(doc, f"<< /Type /Page /Parent {tree} 0 R /Contents {content} 0 R >>"))
+    kids = " ".join(f"{p} 0 R" for p in pages)
+    doc.update_object(tree, f"<< /Type /Pages /Kids [{kids}] /Count 3 /MediaBox [0 0 612 792] "
+                            f"/Resources << /Font << /F1 {font} 0 R >> /XObject << /Im {image} 0 R >> >> >>")
+    data = doc.tobytes(garbage=1)
+    assert pixels(redact(data, [])) == pixels(pymupdf.open(stream=data, filetype="pdf"))
+
+
+def test_redact_keeps_the_output_intents():
+    """They give the colour profile of the device colours: without them, colours shift."""
+    doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
+    profile = add_object(doc, "<< /N 4 >>", b"profile")
+    intent = "<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (CMYK)"
+    intent += f" /DestOutputProfile {profile} 0 R >>"
+    doc.xref_set_key(doc.pdf_catalog(), "OutputIntents", f"[{intent}]")
+    red = redact(doc.tobytes(), [])
+    assert red.xref_get_key(red.pdf_catalog(), "OutputIntents")[0] == "array"

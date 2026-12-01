@@ -57,7 +57,7 @@ Form fields and annotations are turned into page content, by `/layout` and `/red
 
 Answer: the redacted PDF (`application/pdf`). The text under each box is removed from the file, not painted over, and a black rectangle is drawn in its place. Images are not redacted. `texts` is optional: the first text that stays readable in the rectangle is written on it in white, else the one that fits largest, else nothing.
 
-The file keeps only the entries that draw its pages, since only page content is redacted: the catalog keeps the page tree and the layer settings, pages their content, resources, boxes, rotation and transparency group, and images and forms the keys that draw them. Bookmarks, named destinations, page labels, actions and JavaScript, the structure tree, metadata, attached files, links, annotations, thumbnails, application data and image descriptions go. Page content itself is never rewritten.
+The file keeps only the entries that draw its pages, since only page content is redacted: the catalog keeps the page tree, the layer settings and the output intents (colour profiles), the page tree what pages inherit from it, pages their content, resources, boxes, rotation and transparency group, and images and forms the keys that draw them. Bookmarks, named destinations, page labels, actions and JavaScript, the structure tree, metadata, attached files, links, annotations, thumbnails, application data and image descriptions go. Page content itself is never rewritten.
 
 Known limits, where text can remain in the file:
 
