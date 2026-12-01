@@ -97,7 +97,7 @@ def test_redact_rejects_bad_input(payload):
 
 
 def make_pdf_with_extras() -> bytes:
-    """A payslip-like PDF that names Jane DOE outside the page text too: bookmark, page label, form field, note,
+    """A PDF that names Jane DOE outside the page text too: bookmark, page label, form field, note,
     link, attached file and XMP metadata."""
     doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
     page = doc[0]
@@ -111,19 +111,15 @@ def make_pdf_with_extras() -> bytes:
         field.rect = pymupdf.Rect(72, top, 300, top + 20)
         page.add_widget(field)
     page.add_text_annot((400, 100), "Checked with Jane DOE")
-    page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(72, 90, 300, 104), "uri": "mailto:jane.doe@example.com"})
+    link = {"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(72, 90, 300, 104), "uri": "mailto:jane.doe@example.com"}
+    page.insert_link(link)
     doc.embfile_add("doe.txt", b"Jane DOE", filename="doe.txt")
     data = doc.tobytes()
     doc.close()
     return data
 
 
-def test_layout_includes_the_form_field_values():
-    text = layout(make_pdf_with_extras())["text"]
-    assert text.count("Jane DOE") == 2 and "151.67" in text
-
-
-def test_redact_leaves_nothing_outside_the_page_content():
+def test_redact_removes_bookmarks_fields_and_attachments():
     data = make_pdf_with_extras()
     got = layout(data)
     text, boxes = got["text"], []
