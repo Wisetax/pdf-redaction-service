@@ -58,7 +58,7 @@ def open_pdf(data: bytes) -> pymupdf.Document:
     try:
         doc.bake()
         keep_only_pages(doc)
-        # Opened again, otherwise MuPDF keeps hiding the layers it read when opening the file.
+        # Opened again: bake() may have made MuPDF read the layers, which it then keeps hiding once gone from the file.
         data = doc.tobytes()
     finally:
         doc.close()

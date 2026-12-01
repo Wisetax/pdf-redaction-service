@@ -55,7 +55,7 @@ Form fields and annotations are turned into page content, by `/layout` and `/red
 }
 ```
 
-Answer: the redacted PDF (`application/pdf`). The text under each box is removed from the file, not painted over, and a black rectangle is drawn in its place. Images are left untouched. `texts` is optional: the first text that stays readable in the rectangle is written on it in white, else the one that fits largest, else nothing. Text drawn outside the page (CropBox), which `/layout` leaves out, is removed too.
+Answer: the redacted PDF (`application/pdf`). The text under each box is removed from the file, not painted over, and a black rectangle is drawn in its place. Images are not redacted. `texts` is optional: the first text that stays readable in the rectangle is written on it in white, else the one that fits largest, else nothing. Text drawn outside the page (CropBox), which `/layout` leaves out, is removed too.
 
 The file keeps nothing but what draws its pages, since only page content is redacted. The catalog keeps the page tree alone, so bookmarks, named destinations, page labels, actions and JavaScript, the structure tree, layers, metadata and attached files go. Pages keep their content, resources, boxes, rotation and transparency group, so links, annotations, thumbnails and application data go. Images and forms keep only the keys that draw them (their descriptions, names and metadata go), and marked-content operators are removed from content streams with what they carry (replacement text, descriptions, layer references).
 
