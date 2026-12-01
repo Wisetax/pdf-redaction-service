@@ -25,10 +25,10 @@ VERTICAL_INSET = 0.15
 FONT = "helv"
 MIN_FONT_SIZE = 3
 
-# The entries of the file that the pages need to be drawn. Every other entry is deleted: only page content is
-# redacted, so text kept anywhere else (bookmarks, named destinations, actions, structure tree, metadata, attached
-# files) would stay in clear. Page content itself is never rewritten. The layer settings (/OCProperties, /OC) stay,
-# as they decide what is shown.
+# The entries of the file that the pages need to be drawn. Every other entry of the catalog, page tree, pages, images
+# and forms is deleted: only page content is redacted, so text kept anywhere else (bookmarks, named destinations,
+# actions, structure tree, metadata, attached files) would stay in clear. Page content itself is never rewritten. The
+# layer settings (/OCProperties, /OC) stay, as they decide what is shown.
 CATALOG_KEYS = {"Type", "Pages", "OCProperties"}
 PAGE_KEYS = {"Type", "Parent", "Contents", "Resources", "MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox",
              "Rotate", "UserUnit", "Group"}

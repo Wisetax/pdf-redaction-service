@@ -61,12 +61,13 @@ The file keeps only the entries that draw its pages, since only page content is 
 
 Known limits, where text can remain in the file:
 
-- Hidden layers: their content and the layers' names stay in the file, hidden as in the input. Annotations in a hidden layer are deleted, except those tied to a group of layers.
+- Hidden layers: their content and the layers' names stay in the file, hidden as in the input. Annotations in a hidden layer are deleted; those tied to a group of layers are drawn on the page.
 - Text drawn outside the page (beyond its CropBox): `/layout` does not give it, and it is not removed.
 - Text drawn but not seen: clipped away, inside a tiling pattern, at a size of 0. `/layout` does not give it. Text inside a soft mask is given by `/layout`, but redacting it leaves it in the file.
 - Replacement text and descriptions inside page content (`/ActualText`, `/Alt` on marked content).
 - Resources shared between pages: a form redacted on one page stays as it was in the resources of the others.
 - Names that are part of the drawing: font and glyph names, and the names given to resources.
+- Extra entries in fonts, graphics states, patterns, shadings and colour spaces (a `/Metadata` stream for instance): only the catalog, the page tree, pages, images and forms are filtered.
 - Data inside images, JPEG comment and EXIF segments for instance.
 
 Each box is trimmed by 15 % at the top and at the bottom before redaction, so that a box taken from `/layout` does not remove the characters of the neighbouring lines.
