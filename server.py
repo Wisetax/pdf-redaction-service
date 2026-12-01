@@ -28,6 +28,8 @@ MIN_FONT_SIZE = 3
 
 # What the pages need to be drawn. Everything else in the file goes: only page content is redacted, so text kept
 # anywhere else (bookmarks, named destinations, actions, structure tree, metadata, attached files) would stay in clear.
+# The catalog keeps its layers (/OCProperties) only when they could not be removed (see remove_hidden_layers).
+CATALOG_KEYS = {"Type", "Pages", "OCProperties"}
 PAGE_KEYS = {"Type", "Parent", "Contents", "Resources", "MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox",
              "Rotate", "UserUnit", "Group"}
 PAGE_TREE_KEYS = {"Type", "Parent", "Kids", "Count"}
@@ -35,24 +37,18 @@ PAGE_TREE_KEYS = {"Type", "Parent", "Kids", "Count"}
 XOBJECT_KEYS = {"Type", "Subtype", "Length", "Filter", "DecodeParms", "Width", "Height", "ColorSpace",
                 "BitsPerComponent", "Intent", "ImageMask", "Mask", "Decode", "Interpolate", "SMask", "SMaskInData",
                 "Matte", "FormType", "BBox", "Matrix", "Resources", "Group", "OC"}
-# What decides whether a layer is shown. Its name, which a reader may display, is replaced.
-LAYER_KEYS = {"Type", "Name", "Intent", "Usage"}
-LAYER_GROUP_KEYS = {"Type", "OCGs", "P", "VE"}
-LAYER_STATE_KEYS = ("BaseState", "ON", "OFF", "Intent")
-# Operators that mark content without drawing it, and can carry text: a replacement text (/ActualText), a
-# description (/Alt). The markers of layers (/OC) are kept, as they decide what is shown.
-MARKED_CONTENT = {b"BMC", b"BDC", b"EMC", b"MP", b"DP"}
 # A content stream token other than a literal string: whitespace, comment, dictionary bracket, hex string, array
 # bracket, name, or else a number or an operator.
 TOKEN = re.compile(rb"\s+|%[^\r\n]*|<<|>>|<[0-9A-Fa-f\s]*>|[\[\]{}]|/[^\s()<>\[\]{}/%]*|[^\s()<>\[\]{}/%]+")
 INLINE_IMAGE_DATA = re.compile(rb"\sID\s.*?\sEI(?=\s|$)", re.DOTALL)
+EMPTY_FORM = "<< /Type /XObject /Subtype /Form /BBox [0 0 0 0] >>"
+mupdf = pymupdf.mupdf
 
 
-def open_pdf(data: bytes, for_layout: bool) -> pymupdf.Document:
-    """The PDF reduced to what draws its pages, with its form fields and annotations turned into page content, so
-    that redacting their text removes it. /layout and /redact both open the PDF here, so the boxes found on the one
-    match the page of the other. For /layout, layers switched off are shown, so that their text is found and can be
-    redacted; for /redact, they stay hidden."""
+def open_pdf(data: bytes) -> pymupdf.Document:
+    """The PDF as it is displayed: what its layers hide is deleted, and its form fields and annotations are turned
+    into page content, so that redacting their text removes it. /layout and /redact both open the PDF here, so the
+    boxes found on the one match the page of the other."""
     try:
         doc = pymupdf.open(stream=data, filetype="pdf")
     except Exception:
@@ -61,17 +57,8 @@ def open_pdf(data: bytes, for_layout: bool) -> pymupdf.Document:
         doc.close()
         raise HTTPException(400, "password-protected PDF")
     try:
+        remove_hidden_layers(doc)
         doc.bake()
-        layers = doc.xref_get_key(doc.pdf_catalog(), "OCProperties")[0] != "null"
-        keep_only_drawing(doc, keep_layers=not for_layout)
-        if not for_layout:
-            remove_marked_content(doc)
-        elif layers:
-            # Opened again: bake() may have made MuPDF read the layers, which it then keeps hiding once gone from the
-            # file.
-            data = doc.tobytes()
-            doc.close()
-            doc = pymupdf.open(stream=data, filetype="pdf")
         return doc
     except Exception:
         doc.close()
@@ -82,41 +69,6 @@ def keep_keys(doc: pymupdf.Document, xref: int, keys: set[str]):
     for key in doc.xref_get_keys(xref):
         if key not in keys:
             doc.xref_set_key(xref, key, "null")
-
-
-def keep_only_drawing(doc: pymupdf.Document, keep_layers: bool):
-    """Every object keeps only what draws the pages. The catalog keeps the page tree and, if asked, which layers are
-    shown; the document information goes. Pages take in what they inherit from the page tree, which keeps its
-    structure only. Images and forms keep their drawing keys, and layers only what decides whether they are shown."""
-    catalog = doc.pdf_catalog()
-    layers = doc.xref_get_key(catalog, "OCProperties/OCGs")
-    state = [(key, doc.xref_get_key(catalog, f"OCProperties/D/{key}")) for key in LAYER_STATE_KEYS]
-    keep_keys(doc, catalog, {"Type", "Pages"})
-    if keep_layers and layers[0] != "null":
-        state = " ".join(f"/{key} {value[1]}" for key, value in state if value[0] != "null")
-        doc.xref_set_key(catalog, "OCProperties", f"<< /OCGs {layers[1]} /D << {state} >> >>")
-    doc.xref_set_key(-1, "Info", "null")
-    pdf = pymupdf._as_pdf_document(doc)
-    pages = set()
-    for page in doc:
-        pymupdf.mupdf.pdf_flatten_inheritable_page_items(pymupdf.mupdf.pdf_load_object(pdf, page.xref))
-        pages.add(page.xref)
-    for xref in range(1, doc.xref_length()):
-        kind = doc.xref_get_key(xref, "Type")[1]
-        if xref in pages:
-            keep_keys(doc, xref, PAGE_KEYS)
-        elif kind == "/Pages":
-            keep_keys(doc, xref, PAGE_TREE_KEYS)
-        elif doc.xref_get_key(xref, "Subtype")[1] in ("/Image", "/Form"):
-            keep_keys(doc, xref, XOBJECT_KEYS)
-        elif kind == "/OCG":
-            keep_keys(doc, xref, LAYER_KEYS)
-            # Numbered, so that layers which would otherwise be identical are not merged when the file is written.
-            doc.xref_set_key(xref, "Name", f"(Layer {xref})")
-            view = doc.xref_get_key(xref, "Usage/View/ViewState")
-            doc.xref_set_key(xref, "Usage", f"<< /View << /ViewState {view[1]} >> >>" if view[0] == "name" else "null")
-        elif kind == "/OCMD":
-            keep_keys(doc, xref, LAYER_GROUP_KEYS)
 
 
 def end_of_string(stream: bytes, i: int) -> int:
@@ -135,19 +87,22 @@ def end_of_string(stream: bytes, i: int) -> int:
     return i
 
 
-def strip_marked_content(stream: bytes) -> bytes | None:
-    """The content stream without its marked-content operators and their operands, but for the markers of layers;
-    the rest is copied as is. None when this would remove something after an inline image: where the image's data
-    ends is only a guess, so the stream is better left as it is."""
+def edit_marked_content(stream: bytes, decide) -> bytes | None:
+    """The content stream with some of its marked content removed; the rest is copied as is. For each marked-content
+    operator, decide(operator, operands) says whether to keep the operator and whether to keep the content it marks
+    (both go when the content goes), or None when it cannot tell. None when unsure: decide could not tell, the
+    markers do not pair up, or something would be removed after an inline image, whose end is only a guess."""
     out = bytearray()
     start = i = 0
-    first_operand = None
-    open_markers = []  # whether each marked-content sequence still open is kept
+    operands = []
+    open_markers = []  # for each marked-content sequence still open: (keep the operator, keep the content)
+    removing = 0  # how many of the open sequences have their content removed
     after_inline_image = False
     while i < len(stream):
         if stream[i] == ord("("):
-            i = end_of_string(stream, i)
-            first_operand = first_operand or b"("
+            j = end_of_string(stream, i)
+            operands.append(stream[i:j])
+            i = j
             continue
         token = TOKEN.match(stream, i)
         if not token:  # a stray ")"
@@ -157,78 +112,158 @@ def strip_marked_content(stream: bytes) -> bytes | None:
         word = token.group()
         if word[:1] in b"%/<>[]{}+-.0123456789" or word.isspace() or word in (b"true", b"false", b"null"):
             if not (word.isspace() or word[:1] == b"%"):
-                first_operand = first_operand or word
+                operands.append(word)
             continue  # an operand
         if word == b"BI":  # an inline image, whose data runs to EI
             data = INLINE_IMAGE_DATA.search(stream, i)
             i = data.end() if data else len(stream)
             after_inline_image = True
-        keep = word not in MARKED_CONTENT
-        if word in (b"BDC", b"BMC"):
-            keep = word == b"BDC" and first_operand == b"/OC"
-            open_markers.append(keep)
+        keep = not removing
+        if word in (b"BDC", b"BMC", b"MP", b"DP"):
+            decision = (False, False) if removing else decide(word, operands)
+            if decision is None:
+                return None
+            keep = keep and decision[0] and decision[1]
+            if word in (b"BDC", b"BMC"):
+                open_markers.append(decision)
+                removing += not decision[1]
         elif word == b"EMC":
-            keep = open_markers.pop() if open_markers else False
+            if not open_markers:
+                return None
+            decision = open_markers.pop()
+            removing -= not decision[1]
+            keep = not removing and decision[0] and decision[1]
         if keep:
             out += stream[start:i]
         elif after_inline_image:
             return None
         start = i
-        first_operand = None
+        operands = []
+    if removing:
+        return None
     return bytes(out + stream[start:])
 
 
-def remove_marked_content(doc: pymupdf.Document):
-    """Removes from the page content what marks it without drawing it (but for layers), and the /Properties resources
-    that are not layers: both can carry text."""
-    pdf = pymupdf._as_pdf_document(doc)
-    streams = {xref for page in doc for xref in page.get_contents()}
+def content_streams(doc: pymupdf.Document):
+    """Each page's content, its streams joined (a marked-content sequence may run from one to the next), then each
+    form and tiling pattern: (the page or None, the xref of the object, its resources, its content)."""
+    pdf = mupdf.PdfDocument(doc.this)
+    for page in doc:
+        content = b"\n".join(doc.xref_stream(xref) or b"" for xref in page.get_contents())
+        page_object = mupdf.pdf_load_object(pdf, page.xref)
+        yield page, page.xref, mupdf.pdf_dict_get_inheritable(page_object, mupdf.pdf_new_name("Resources")), content
     for xref in range(1, doc.xref_length()):
         if doc.xref_get_key(xref, "Subtype")[1] == "/Form" or doc.xref_get_key(xref, "PatternType")[1] == "1":
-            streams.add(xref)
-        properties = pymupdf.mupdf.pdf_dict_getp(pymupdf.mupdf.pdf_load_object(pdf, xref), "Resources/Properties")
-        for n in reversed(range(pymupdf.mupdf.pdf_dict_len(properties))):
-            kind = pymupdf.mupdf.pdf_dict_gets(pymupdf.mupdf.pdf_dict_get_val(properties, n), "Type")
-            if pymupdf.mupdf.pdf_to_name(kind) not in ("OCG", "OCMD"):
-                pymupdf.mupdf.pdf_dict_del(properties, pymupdf.mupdf.pdf_dict_get_key(properties, n))
-    for xref in streams:
-        stream = doc.xref_stream(xref)
-        if stream and any(word in stream for word in MARKED_CONTENT):
-            stripped = strip_marked_content(stream)
-            if stripped is not None and stripped != stream:
-                doc.update_stream(xref, stripped)
+            yield None, xref, mupdf.pdf_dict_gets(mupdf.pdf_load_object(pdf, xref), "Resources"), doc.xref_stream(xref)
 
 
-def off_page_text(page: pymupdf.Page) -> list[pymupdf.Rect]:
-    """The text that /layout leaves out because it is drawn outside the page, one rectangle per run of characters
-    of a line. Pages whose text blocks all lie on the page are told apart without listing their characters."""
-    everywhere = page.get_textpage(flags=pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_MEDIABOX_CLIP,
-                                   clip=pymupdf.INFINITE_RECT())
-    # Characters are placed in the unrotated page, from the top-left corner of its CropBox.
-    area = pymupdf.Rect(0, 0, page.cropbox.width, page.cropbox.height)
-    if all(pymupdf.Rect(block[:4]) in area for block in everywhere.extractBLOCKS()):
-        return []
-    seen = {ch["bbox"] for block in page.get_text("rawdict")["blocks"] if block["type"] == 0
-            for line in block["lines"] for span in line["spans"] for ch in span["chars"]}
-    runs = []
-    for block in everywhere.extractRAWDICT()["blocks"]:
-        for line in block.get("lines", []):
-            run = None
-            for ch in (ch for span in line["spans"] for ch in span["chars"]):
-                if ch["bbox"] in seen:
-                    run = None
-                elif run is None:
-                    run = pymupdf.Rect(ch["bbox"])
-                    runs.append(run)
-                else:
-                    run.include_rect(ch["bbox"])
-    return runs
+def set_content(doc: pymupdf.Document, page: pymupdf.Page | None, xref: int, content: bytes):
+    if page is None:
+        doc.update_stream(xref, content)
+    else:  # one new stream, so that streams shared with other pages are left alone
+        new = doc.get_new_xref()
+        doc.update_object(new, "<<>>")
+        doc.update_stream(new, content)
+        doc.xref_set_key(page.xref, "Contents", f"{new} 0 R")
+
+
+def remove_hidden_layers(doc: pymupdf.Document):
+    """Deletes what layers hide in the default view, then the layers themselves, so that the file shows what it
+    showed and nothing more. What MuPDF hides decides, nested layers and layer groups included. Hidden annotations
+    are deleted first, before they are turned into page content without their layer. When some hidden content
+    cannot be cut out with certainty, or sits where it is not looked for, the file keeps its layers as they
+    are, hidden."""
+    if doc.xref_get_key(doc.pdf_catalog(), "OCProperties")[0] == "null":
+        return
+    pdf = mupdf.PdfDocument(doc.this)
+
+    def hidden(layer) -> bool:
+        return bool(layer.m_internal) and mupdf.pdf_is_ocg_hidden(pdf, mupdf.PdfResourceStack(), "View", layer)
+
+    for pno in range(doc.page_count):
+        annots = mupdf.pdf_dict_gets(mupdf.pdf_load_object(pdf, doc.page_xref(pno)), "Annots")
+        for n in reversed(range(mupdf.pdf_array_len(annots))):
+            if hidden(mupdf.pdf_dict_gets(mupdf.pdf_array_get(annots, n), "OC")):
+                mupdf.pdf_array_delete(annots, n)
+
+    for xref in range(1, doc.xref_length()):
+        # The glyphs of Type 3 fonts are not walked, so their layers could not be removed.
+        glyph_layers = doc.xref_get_key(xref, "Resources/Properties")[0] != "null"
+        if glyph_layers and doc.xref_get_key(xref, "Subtype")[1] == "/Type3":
+            return
+    edits = []
+    for page, xref, resources, content in content_streams(doc):
+        layers = mupdf.pdf_dict_gets(resources, "Properties")
+
+        def decide(operator, operands):
+            if operator != b"BDC" or operands[:1] != [b"/OC"]:
+                return True, True
+            if len(operands) != 2 or not operands[1].startswith(b"/"):
+                return None
+            layer = mupdf.pdf_dict_gets(layers, operands[1][1:].decode("latin-1"))
+            return False, not hidden(layer)
+
+        edited = edit_marked_content(content, decide) if content and b"/OC" in content else content
+        if edited is None:
+            return
+        if edited != content:
+            edits.append((page, xref, edited))
+    # Every layer marker is gone from the content: what remains was shown.
+    for page, xref, edited in edits:
+        set_content(doc, page, xref, edited)
+    for xref in range(1, doc.xref_length()):
+        obj = mupdf.pdf_load_object(pdf, xref)
+        if hidden(mupdf.pdf_dict_gets(obj, "OC")):  # a hidden image or form
+            doc.update_object(xref, EMPTY_FORM)
+            doc.update_stream(xref, b"")
+        elif doc.xref_get_key(xref, "OC")[0] != "null":
+            doc.xref_set_key(xref, "OC", "null")
+        drop_properties(obj, layers=True)
+    doc.xref_set_key(doc.pdf_catalog(), "OCProperties", "null")
+
+
+def drop_properties(obj, layers: bool):
+    """Removes from the resources of obj the marked-content properties that are layers, or that are not."""
+    properties = mupdf.pdf_dict_getp(obj, "Resources/Properties")
+    for n in reversed(range(mupdf.pdf_dict_len(properties))):
+        kind = mupdf.pdf_to_name(mupdf.pdf_dict_gets(mupdf.pdf_dict_get_val(properties, n), "Type"))
+        if (kind in ("OCG", "OCMD")) == layers:
+            mupdf.pdf_dict_del(properties, mupdf.pdf_dict_get_key(properties, n))
+
+
+def keep_only_drawing(doc: pymupdf.Document):
+    """Every object keeps only what draws the pages: the catalog the page tree, pages what draws them and the page
+    tree its structure, images and forms their drawing keys. The document information goes. Marked content goes
+    too (but for the markers of layers that could not be removed), with the properties it refers to: it draws
+    nothing and can carry text, a replacement text (/ActualText) or a description (/Alt)."""
+    doc.select(range(doc.page_count))  # pages take in what they inherit from the page tree
+    keep_keys(doc, doc.pdf_catalog(), CATALOG_KEYS)
+    doc.xref_set_key(-1, "Info", "null")
+    pdf = mupdf.PdfDocument(doc.this)
+    pages = {page.xref for page in doc}
+    for xref in range(1, doc.xref_length()):
+        if xref in pages:
+            keep_keys(doc, xref, PAGE_KEYS)
+        elif doc.xref_get_key(xref, "Type")[1] == "/Pages":
+            keep_keys(doc, xref, PAGE_TREE_KEYS)
+        elif doc.xref_get_key(xref, "Subtype")[1] in ("/Image", "/Form"):
+            keep_keys(doc, xref, XOBJECT_KEYS)
+        drop_properties(mupdf.pdf_load_object(pdf, xref), layers=False)
+
+    def decide(operator, operands):
+        return operator == b"BDC" and operands[:1] == [b"/OC"], True
+
+    for page, xref, resources, content in content_streams(doc):
+        if content and any(word in content for word in (b"BMC", b"BDC", b"MP", b"DP")):
+            edited = edit_marked_content(content, decide)
+            if edited is not None and edited != content:
+                set_content(doc, page, xref, edited)
 
 
 def layout(data: bytes, max_pages: int | None = None) -> dict:
     """The text rebuilt from `page.get_text("rawdict")` (lines and pages separated by "\\n") and, for each character
     text[i], its box [page, x0, y0, x1, y1] in PDF points, or None for the line breaks added here."""
-    doc = open_pdf(data, for_layout=True)
+    doc = open_pdf(data)
     try:
         if max_pages is not None and doc.page_count > max_pages:
             raise HTTPException(413, f"more than {max_pages} pages")
@@ -285,10 +320,10 @@ def fit(texts: list[str], rect: pymupdf.Rect) -> tuple[str | None, float]:
 
 def redact(data: bytes, boxes: list[Box]) -> bytes:
     """The text under each rectangle is removed from the file (not just painted over) and a black rectangle is drawn
-    in its place, with one of the box's texts on it when it fits. Text drawn outside the page is removed too, and
-    the file keeps nothing but what draws its pages."""
-    doc = open_pdf(data, for_layout=False)
+    in its place, with one of the box's texts on it when it fits. The file keeps nothing but what draws its pages."""
+    doc = open_pdf(data)
     try:
+        keep_only_drawing(doc)
         labels = []
         for b in boxes:
             if not 0 <= b.page < doc.page_count:
@@ -302,8 +337,6 @@ def redact(data: bytes, boxes: list[Box]) -> bytes:
             if text:
                 labels.append((b.page, rect, text, size))
         for page in doc:
-            for rect in off_page_text(page):
-                page.add_redact_annot(rect, fill=False)
             if page.first_annot:
                 page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
             else:
