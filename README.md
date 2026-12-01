@@ -30,7 +30,7 @@ Coordinates are PDF points in the page's unrotated frame, origin at the top-left
 
 Body: the PDF (`application/pdf`). `max_pages` is optional; above it the answer is 413.
 
-Form fields and annotations are turned into page content, by `/layout` and `/redact` alike, so that redacting their text removes it.
+Form fields and annotations are turned into page content, by `/layout` and `/redact` alike, so that redacting their text removes it. Both also read the PDF without its layers (optional content): the content of a layer switched off is shown, so its text is in `text` and can be redacted.
 
 ```json
 {
@@ -55,7 +55,9 @@ Form fields and annotations are turned into page content, by `/layout` and `/red
 }
 ```
 
-Answer: the redacted PDF (`application/pdf`). The text under each box is removed from the file, not painted over, and a black rectangle is drawn in its place. Images are left untouched. `texts` is optional: the first text that stays readable in the rectangle is written on it in white, else the one that fits largest, else nothing. Bookmarks, page labels, metadata, attached and embedded files, links, JavaScript and thumbnails are removed.
+Answer: the redacted PDF (`application/pdf`). The text under each box is removed from the file, not painted over, and a black rectangle is drawn in its place. Images are left untouched. `texts` is optional: the first text that stays readable in the rectangle is written on it in white, else the one that fits largest, else nothing. Text drawn outside the page (CropBox), which `/layout` leaves out, is removed too.
+
+The file keeps nothing but what draws its pages, since only page content is redacted. The catalog keeps the page tree alone, so bookmarks, named destinations, page labels, actions and JavaScript, the structure tree, layers, metadata and attached files go. Pages keep their content, resources, boxes, rotation and transparency group, so links, annotations, thumbnails and application data go. Images and forms keep only the keys that draw them (their descriptions, names and metadata go), and marked-content operators are removed from content streams with what they carry (replacement text, descriptions, layer references).
 
 Each box is trimmed by 15 % at the top and at the bottom before redaction, so that a box taken from `/layout` does not remove the characters of the neighbouring lines.
 

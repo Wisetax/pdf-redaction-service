@@ -132,3 +132,97 @@ def test_redact_removes_bookmarks_fields_and_attachments():
     assert b"DOE" not in red.tobytes(garbage=4, expand=255)
     # The value of the field that was not redacted stays readable on the page.
     assert "151.67" in red[0].get_text()
+
+
+def add_object(doc: pymupdf.Document, source: str) -> int:
+    xref = doc.get_new_xref()
+    doc.update_object(xref, source)
+    return xref
+
+
+def name_in_named_destinations(doc):
+    page, catalog = doc[0].xref, doc.pdf_catalog()
+    doc.xref_set_key(catalog, "Dests", f"<< /JaneDOE [{page} 0 R /Fit] >>")
+    tree = add_object(doc, f"<< /Names [(Jane DOE 11/2025) [{page} 0 R /Fit]] >>")
+    doc.xref_set_key(catalog, "Names", f"<< /Dests {tree} 0 R >>")
+
+
+def name_in_javascript_actions(doc):
+    doc.xref_set_key(doc.pdf_catalog(), "OpenAction", "<< /S /JavaScript /JS (app.alert('Jane DOE')) >>")
+    doc.xref_set_key(doc.pdf_catalog(), "AA", "<< /WC << /S /JavaScript /JS (console.println('Jane DOE')) >> >>")
+
+
+def name_in_structure_tree(doc):
+    root = add_object(doc, "<< /Type /StructTreeRoot >>")
+    element = add_object(doc, f"<< /Type /StructElem /S /P /P {root} 0 R /Pg {doc[0].xref} 0 R /K 0"
+                               " /Alt (Photo of Jane DOE) /ActualText (Jane DOE) /T (Jane DOE) /E (Jane DOE) >>")
+    doc.xref_set_key(root, "K", f"[{element} 0 R]")
+    doc.xref_set_key(doc.pdf_catalog(), "StructTreeRoot", f"{root} 0 R")
+
+
+def name_in_image_description(doc):
+    image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 4, 4), 0)
+    xref = doc[0].insert_image(pymupdf.Rect(400, 500, 450, 550), pixmap=image)
+    doc.xref_set_key(xref, "Alt", "(Photo of Jane DOE)")
+
+
+def name_as_replacement_text(doc):
+    """Initials drawn on the page and read as the full name: /layout gives the name, which is boxed, so the initials
+    go."""
+    xref = doc[0].get_contents()[-1]
+    marked = b"\n/Span << /ActualText (Jane DOE) >> BDC BT /helv 11 Tf 72 400 Td (J. D.) Tj ET EMC\n"
+    doc.update_stream(xref, doc.xref_stream(xref) + marked)
+
+
+def name_of_a_layer(doc):
+    layer = doc.add_ocg("Signed by Jane DOE")
+    doc[0].insert_text((72, 300), "Signature", fontsize=11, oc=layer)
+
+
+def name_in_private_application_data(doc):
+    for xref in (doc.pdf_catalog(), doc[0].xref):
+        doc.xref_set_key(xref, "PieceInfo", "<< /Editor << /LastModified (D:20251101) /Private (Jane DOE) >> >>")
+
+
+def redact_every(data: bytes, name: str) -> pymupdf.Document:
+    got = layout(data)
+    starts = [i for i in range(len(got["text"])) if got["text"].startswith(name, i)]
+    return redact(data, [box(got["chars"], i, i + len(name), texts=["[Person]"]) for i in starts])
+
+
+def assert_nowhere(red: pymupdf.Document, word: bytes):
+    """Not in the page text, nor anywhere in the file, as text or as hexadecimal."""
+    assert word.decode() not in "".join(page.get_text() for page in red)
+    data = red.tobytes(garbage=4, expand=255)
+    assert not any(form in data for form in (word, word.hex().encode(), word.hex().upper().encode()))
+
+
+@pytest.mark.parametrize("hide", [name_in_named_destinations, name_in_javascript_actions, name_in_structure_tree,
+                                  name_in_image_description, name_as_replacement_text, name_of_a_layer,
+                                  name_in_private_application_data])
+def test_redact_keeps_only_what_draws_the_pages(hide):
+    doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
+    hide(doc)
+    data = doc.tobytes()
+    red = redact_every(data, "Jane DOE")
+    assert_nowhere(red, b"DOE")
+    assert "NORTHWIND WORKSHOPS" in red[0].get_text()
+
+
+def test_layout_sees_the_text_of_a_hidden_layer():
+    doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
+    doc[0].insert_text((72, 300), "Initialled by Jane DOE", fontsize=11, oc=doc.add_ocg("Initials", on=False))
+    data = doc.tobytes()
+    assert "Initialled by Jane DOE" in layout(data)["text"]
+    assert_nowhere(redact_every(data, "Jane DOE"), b"DOE")
+
+
+def test_redact_removes_the_text_outside_the_page():
+    doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
+    doc[0].insert_text((72, 780), "Prepared for Jane DOE", fontsize=9)
+    doc[0].set_cropbox(pymupdf.Rect(0, 0, 595, 700))
+    data = doc.tobytes()
+    assert "Prepared" not in layout(data)["text"]
+    red = redact_every(data, "Jane DOE")
+    assert_nowhere(red, b"Prepared")
+    assert_nowhere(red, b"DOE")

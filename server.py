@@ -8,6 +8,7 @@ Stateless: the PDF comes with each call and nothing is kept or logged. The API i
 
 import base64
 import binascii
+import re
 
 import orjson
 import pymupdf
@@ -25,10 +26,28 @@ VERTICAL_INSET = 0.15
 FONT = "helv"
 MIN_FONT_SIZE = 3
 
+# What the pages need to be drawn. Everything else in the file goes: only page content is redacted, so text kept
+# anywhere else (bookmarks, named destinations, actions, structure tree, layer names, metadata, attached files) would
+# stay in clear.
+PAGE_KEYS = {"Type", "Parent", "Kids", "Count", "Contents", "Resources", "MediaBox", "CropBox", "BleedBox", "TrimBox",
+             "ArtBox", "Rotate", "UserUnit", "Group"}
+# What an image or a form needs to be drawn: its description (/Alt), name, metadata or layer go.
+XOBJECT_KEYS = {"Type", "Subtype", "Length", "Filter", "DecodeParms", "Width", "Height", "ColorSpace",
+                "BitsPerComponent", "Intent", "ImageMask", "Mask", "Decode", "Interpolate", "SMask", "SMaskInData",
+                "Matte", "FormType", "BBox", "Matrix", "Resources", "Group"}
+# Operators that mark content without drawing it, and can carry text: a replacement text (/ActualText), a
+# description (/Alt), a layer.
+MARKED_CONTENT = {b"BMC", b"BDC", b"EMC", b"MP", b"DP"}
+# A content stream token other than a literal string: whitespace, comment, dictionary bracket, hex string, array
+# bracket, name, or else a number or an operator.
+TOKEN = re.compile(rb"\s+|%[^\r\n]*|<<|>>|<[^>]*>|[\[\]{}]|/[^\s()<>\[\]{}/%]*|[^\s()<>\[\]{}/%]+")
+INLINE_IMAGE_DATA = re.compile(rb"\sID\s.*?\sEI(?=\s|$)", re.DOTALL)
+
 
 def open_pdf(data: bytes) -> pymupdf.Document:
-    """The PDF with its form fields and annotations turned into page content, so that redacting their text removes
-    it. /layout and /redact both open the PDF here, so the boxes found on the one match the page of the other."""
+    """The PDF reduced to its pages, with its form fields and annotations turned into page content, so that
+    redacting their text removes it. /layout and /redact both open the PDF here, so the boxes found on the one match
+    the page of the other."""
     try:
         doc = pymupdf.open(stream=data, filetype="pdf")
     except Exception:
@@ -36,8 +55,106 @@ def open_pdf(data: bytes) -> pymupdf.Document:
     if doc.needs_pass:
         doc.close()
         raise HTTPException(400, "password-protected PDF")
-    doc.bake()
-    return doc
+    try:
+        doc.bake()
+        keep_only_pages(doc)
+        # Opened again, otherwise MuPDF keeps hiding the layers it read when opening the file.
+        data = doc.tobytes()
+    finally:
+        doc.close()
+    return pymupdf.open(stream=data, filetype="pdf")
+
+
+def keep_keys(doc: pymupdf.Document, xref: int, keys: set[str]):
+    for key in doc.xref_get_keys(xref):
+        if key not in keys:
+            doc.xref_set_key(xref, key, "null")
+
+
+def keep_only_pages(doc: pymupdf.Document):
+    """The catalog keeps the page tree only, the document information goes, and pages keep what draws them. Layers
+    go with the catalog, so the content of a layer switched off is shown: /layout sees its text, which can then be
+    redacted."""
+    keep_keys(doc, doc.pdf_catalog(), {"Type", "Pages"})
+    doc.xref_set_key(-1, "Info", "null")
+    pages = {page.xref for page in doc}
+    for xref in range(1, doc.xref_length()):
+        if xref in pages or doc.xref_get_key(xref, "Type")[1] == "/Pages":
+            keep_keys(doc, xref, PAGE_KEYS)
+
+
+def char_boxes(page: pymupdf.Page, **options) -> list[tuple]:
+    return [ch["bbox"] for block in page.get_text("rawdict", **options)["blocks"] if block["type"] == 0
+            for line in block["lines"] for span in line["spans"] for ch in span["chars"]]
+
+
+def unseen_chars(page: pymupdf.Page) -> list[tuple]:
+    """The boxes of the characters that /layout leaves out because they are drawn outside the page."""
+    seen = set(char_boxes(page))
+    everywhere = char_boxes(page, flags=pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_MEDIABOX_CLIP,
+                            clip=pymupdf.INFINITE_RECT())
+    return [box for box in everywhere if box not in seen]
+
+
+def end_of_string(stream: bytes, i: int) -> int:
+    """Where the literal string that starts at stream[i] ends, with its nested and escaped parentheses."""
+    depth = 0
+    while i < len(stream):
+        if stream[i] == ord("\\"):
+            i += 1
+        elif stream[i] == ord("("):
+            depth += 1
+        elif stream[i] == ord(")"):
+            depth -= 1
+            if not depth:
+                return i + 1
+        i += 1
+    return i
+
+
+def strip_marked_content(stream: bytes) -> bytes:
+    """The content stream without its marked-content operators and their operands; the rest is copied as is."""
+    out = bytearray()
+    start = i = 0
+    while i < len(stream):
+        if stream[i] == ord("("):
+            i = end_of_string(stream, i)
+            continue
+        token = TOKEN.match(stream, i)
+        if not token:  # a stray ")"
+            i += 1
+            continue
+        i = token.end()
+        word = token.group()
+        if word[:1] in b"%/<>[]{}+-.0123456789" or word.isspace() or word in (b"true", b"false", b"null"):
+            continue  # an operand
+        if word == b"BI":  # an inline image, whose data runs to EI
+            data = INLINE_IMAGE_DATA.search(stream, i)
+            i = data.end() if data else len(stream)
+        if word not in MARKED_CONTENT:
+            out += stream[start:i]
+        start = i
+    return bytes(out + stream[start:])
+
+
+def keep_only_drawing(doc: pymupdf.Document):
+    """Removes from the pages what draws nothing: marked content and the /Properties resources it refers to, and the
+    keys of images and forms that are not needed to draw them."""
+    streams = {xref for page in doc for xref in page.get_contents()}
+    for xref in range(1, doc.xref_length()):
+        subtype = doc.xref_get_key(xref, "Subtype")[1]
+        if subtype in ("/Image", "/Form"):
+            keep_keys(doc, xref, XOBJECT_KEYS)
+        if subtype == "/Form" or doc.xref_get_key(xref, "PatternType")[1] == "1":
+            streams.add(xref)
+        # Resources sit either inside the object that uses them or in an object of their own.
+        for key in ("Resources/Properties", "Properties"):
+            if doc.xref_get_key(xref, key)[0] != "null":
+                doc.xref_set_key(xref, key, "null")
+    for xref in streams:
+        stream = doc.xref_stream(xref)
+        if stream:  # None when empty
+            doc.update_stream(xref, strip_marked_content(stream))
 
 
 def layout(data: bytes, max_pages: int | None = None) -> dict:
@@ -100,7 +217,8 @@ def fit(texts: list[str], rect: pymupdf.Rect) -> tuple[str | None, float]:
 
 def redact(data: bytes, boxes: list[Box]) -> bytes:
     """The text under each rectangle is removed from the file (not just painted over) and a black rectangle is drawn
-    in its place, with one of the box's texts on it when it fits. Bookmarks and metadata are removed too."""
+    in its place, with one of the box's texts on it when it fits. Text drawn outside the page is removed too, and
+    the file keeps nothing but what draws its pages."""
     doc = open_pdf(data)
     try:
         labels = []
@@ -116,17 +234,15 @@ def redact(data: bytes, boxes: list[Box]) -> bytes:
             if text:
                 labels.append((b.page, rect, text, size))
         for page in doc:
+            for box in unseen_chars(page):
+                page.add_redact_annot(box, fill=False)
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
         for pno, rect, text, size in labels:
             width = pymupdf.get_text_length(text, fontname=FONT, fontsize=size)
             # Centred; baseline at mid-height plus a third of the size (cap height).
             origin = pymupdf.Point((rect.x0 + rect.x1 - width) / 2, (rect.y0 + rect.y1) / 2 + size * 0.35)
             doc[pno].insert_text(origin, text, fontname=FONT, fontsize=size, color=(1, 1, 1))
-        # Text outside the page content is never redacted, so it is removed: bookmarks, page labels, metadata,
-        # attached and embedded files, links, JavaScript and thumbnails.
-        doc.set_toc([])
-        doc.set_page_labels([])
-        doc.scrub(clean_pages=False, hidden_text=False)
+        keep_only_drawing(doc)
         return doc.tobytes(garbage=4, deflate=True)
     finally:
         doc.close()
