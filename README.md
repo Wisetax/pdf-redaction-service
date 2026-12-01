@@ -30,6 +30,8 @@ Coordinates are PDF points in the page's unrotated frame, origin at the top-left
 
 Body: the PDF (`application/pdf`). `max_pages` is optional; above it the answer is 413.
 
+Form fields and annotations are first turned into page content, by `/layout` and `/redact` alike, so their text is part of `text` and can be redacted like the rest.
+
 ```json
 {
   "pages": [{"width": 595.0, "height": 842.0, "rotation": 0}],
@@ -53,7 +55,7 @@ Body: the PDF (`application/pdf`). `max_pages` is optional; above it the answer 
 }
 ```
 
-Answer: the redacted PDF (`application/pdf`). The text under each box is removed from the file, not painted over, and a black rectangle is drawn in its place. Images are left untouched. `texts` is optional: the first text that stays readable in the rectangle is written on it in white, else the one that fits largest, else nothing. Document metadata is cleared.
+Answer: the redacted PDF (`application/pdf`). The text under each box is removed from the file, not painted over, and a black rectangle is drawn in its place. Images are left untouched. `texts` is optional: the first text that stays readable in the rectangle is written on it in white, else the one that fits largest, else nothing. Nothing is kept outside the page content: bookmarks, page labels, metadata, attached and embedded files, links, JavaScript and thumbnails are removed.
 
 Each box is trimmed by 15 % at the top and at the bottom before redaction, so that a box taken from `/layout` does not remove the characters of the neighbouring lines.
 
