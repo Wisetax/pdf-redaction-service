@@ -69,7 +69,7 @@ Known limits, where text can still remain in the file:
 - A content stream whose marked content comes after an inline image is left as it is, marked content included: where the image's data ends can only be guessed, and a wrong guess would damage the image.
 - For the same reason, a file whose hidden layer content cannot be cut out with certainty (after an inline image, or with markers that do not pair up) keeps its layers as they are, still hidden, names included.
 
-Deleting hidden layers keeps what the default view shows: content shown only in print disappears, and content hidden only in print now prints. Which layers are hidden is decided as MuPDF reads them.
+Deleting hidden layers keeps what the default view shows: content shown only in print disappears, and content hidden only in print prints. Which layers are hidden is decided as MuPDF reads them.
 
 Each box is trimmed by 15 % at the top and at the bottom before redaction, so that a box taken from `/layout` does not remove the characters of the neighbouring lines.
 
