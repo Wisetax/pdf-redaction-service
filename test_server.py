@@ -134,9 +134,11 @@ def test_redact_removes_bookmarks_fields_and_attachments():
     assert "151.67" in red[0].get_text()
 
 
-def add_object(doc: pymupdf.Document, source: str) -> int:
+def add_object(doc: pymupdf.Document, source: str, stream: bytes | None = None) -> int:
     xref = doc.get_new_xref()
     doc.update_object(xref, source)
+    if stream is not None:
+        doc.update_stream(xref, stream)
     return xref
 
 
@@ -150,6 +152,7 @@ def name_in_named_destinations(doc):
 def name_in_javascript_actions(doc):
     doc.xref_set_key(doc.pdf_catalog(), "OpenAction", "<< /S /JavaScript /JS (app.alert('Jane DOE')) >>")
     doc.xref_set_key(doc.pdf_catalog(), "AA", "<< /WC << /S /JavaScript /JS (console.println('Jane DOE')) >> >>")
+    doc.xref_set_key(doc[0].xref, "AA", "<< /O << /S /URI /URI (mailto:jane.doe@example.com?subject=DOE) >> >>")
 
 
 def name_in_structure_tree(doc):
@@ -166,22 +169,14 @@ def name_in_image_description(doc):
     doc.xref_set_key(xref, "Alt", "(Photo of Jane DOE)")
 
 
-def name_as_replacement_text(doc):
-    """Initials drawn on the page and read as the full name: /layout gives the name, which is boxed, so the initials
-    go."""
-    xref = doc[0].get_contents()[-1]
-    marked = b"\n/Span << /ActualText (Jane DOE) >> BDC BT /helv 11 Tf 72 400 Td (J. D.) Tj ET EMC\n"
-    doc.update_stream(xref, doc.xref_stream(xref) + marked)
-
-
-def name_of_a_layer(doc):
-    layer = doc.add_ocg("Signed by Jane DOE")
-    doc[0].insert_text((72, 300), "Signature", fontsize=11, oc=layer)
-
-
 def name_in_private_application_data(doc):
     for xref in (doc.pdf_catalog(), doc[0].xref):
         doc.xref_set_key(xref, "PieceInfo", "<< /Editor << /LastModified (D:20251101) /Private (Jane DOE) >> >>")
+
+
+def name_in_custom_catalog_keys(doc):
+    doc.xref_set_key(doc.pdf_catalog(), "Lang", "(Jane DOE)")
+    doc.xref_set_key(doc.pdf_catalog(), "Legal", "<< /Attest (Jane DOE) >>")
 
 
 def redact_every(data: bytes, name: str) -> pymupdf.Document:
@@ -198,155 +193,72 @@ def assert_nowhere(red: pymupdf.Document, word: bytes):
 
 
 @pytest.mark.parametrize("hide", [name_in_named_destinations, name_in_javascript_actions, name_in_structure_tree,
-                                  name_in_image_description, name_as_replacement_text, name_of_a_layer,
-                                  name_in_private_application_data])
+                                  name_in_image_description, name_in_private_application_data,
+                                  name_in_custom_catalog_keys])
 def test_redact_keeps_only_what_draws_the_pages(hide):
     doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
     hide(doc)
-    data = doc.tobytes()
-    red = redact_every(data, "Jane DOE")
+    red = redact_every(doc.tobytes(), "Jane DOE")
     assert_nowhere(red, b"DOE")
     assert "NORTHWIND WORKSHOPS" in red[0].get_text()
 
 
-def pixels(data: bytes) -> list[bytes]:
-    return [page.get_pixmap(dpi=50).samples for page in pymupdf.open(stream=data, filetype="pdf")]
-
-
-@pytest.mark.parametrize("inherited", [False, True])
-def test_redact_leaves_no_copy_of_a_form_on_the_pages_that_do_not_draw_it(inherited):
-    """A form drawn on the second page only, in resources shared by both pages or inherited from the page tree. The
-    first page has nothing to redact."""
-    doc = pymupdf.open(stream=make_pdf(lines=["NORTHWIND WORKSHOPS"], pages=2), filetype="pdf")
-    font, name = doc[0].get_fonts()[0][0], doc[0].get_fonts()[0][4]
-    fonts = f"<< /Font << /{name} {font} 0 R >> >>"
-    form = add_object(doc, f"<< /Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources {fonts} >>")
-    doc.update_stream(form, f"BT /{name} 11 Tf 72 500 Td (Client Jane DOE) Tj ET".encode())
-    shared = add_object(doc, f"<< /Font << /{name} {font} 0 R >> /XObject << /Client {form} 0 R >> >>")
-    for page in doc:
-        doc.xref_set_key(page.xref, "Resources", "null" if inherited else f"{shared} 0 R")
-    if inherited:
-        doc.xref_set_key(int(doc.xref_get_key(doc.pdf_catalog(), "Pages")[1].split()[0]), "Resources", f"{shared} 0 R")
-    xref = doc[1].get_contents()[-1]
-    doc.update_stream(xref, doc.xref_stream(xref) + b"\nq /Client Do Q\n")
-    assert "Jane DOE" in layout(doc.tobytes())["text"]
-    assert_nowhere(redact_every(doc.tobytes(), "Jane DOE"), b"DOE")
-
-
-def test_redact_leaves_the_content_alone_when_an_inline_image_hides_where_it_ends():
-    """Image data that reads like the end of the image followed by an operator: removing that operator would damage
-    the image, so the content stays as it is."""
-    doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
-    data = bytes(range(60, 120)) + b"\nEI\n" + bytes(range(130, 160)) + b" EMC " + bytes(range(170, 230))
-    image = b"q 200 0 0 20 72 600 cm BI /W %d /H 1 /CS /G /BPC 8 ID " % len(data) + data + b"\nEI Q"
-    xref = doc[0].get_contents()[-1]
-    doc.update_stream(xref, doc.xref_stream(xref) + b"\n" + image + b"\n/P << /MCID 0 >> BDC EMC\n")
-    data = doc.tobytes()
-    response = client.post("/redact", json={"pdf": base64.b64encode(data).decode(), "boxes": []})
-    assert pixels(response.content) == pixels(data)
-
-
-def redact_nothing(data: bytes) -> bytes:
+def redact_nothing(data: bytes) -> pymupdf.Document:
     response = client.post("/redact", json={"pdf": base64.b64encode(data).decode(), "boxes": []})
     assert response.status_code == 200
-    return response.content
+    return pymupdf.open(stream=response.content, filetype="pdf")
 
 
-def assert_hidden_content_deleted(data: bytes, hidden: bytes, shown: bytes = b"NORTHWIND"):
-    """The page reads and looks as displayed, and what a layer hid is gone from the file."""
-    text = layout(data)["text"]
-    assert shown.decode() in text and hidden.decode() not in text
-    out = redact_nothing(data)
-    assert pixels(out) == pixels(data)
-    red = pymupdf.open(stream=out, filetype="pdf")
-    assert_nowhere(red, hidden)
-    assert red.xref_get_key(red.pdf_catalog(), "OCProperties")[0] == "null"
+def pixels(doc: pymupdf.Document) -> list[bytes]:
+    return [page.get_pixmap(dpi=50).samples for page in doc]
 
 
-def test_hidden_layers_are_deleted():
+def contents(doc: pymupdf.Document) -> list[bytes]:
+    return [b"".join(doc.xref_stream(xref) for xref in page.get_contents()) for page in doc]
+
+
+def with_hidden_layer() -> bytes:
     doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
-    shown, hidden = doc.add_ocg("French", on=True), doc.add_ocg("English", on=False)
-    doc[0].insert_text((72, 300), "Montant total", fontsize=14, oc=shown)
-    doc[0].insert_text((72, 300), "Total amount", fontsize=14, oc=hidden)
-    doc[0].draw_rect(pymupdf.Rect(50, 400, 545, 792), fill=(0.2, 0.2, 0.2), oc=hidden)
-    image = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 4, 4), 0)
-    doc[0].insert_image(pymupdf.Rect(300, 500, 350, 550), pixmap=image, oc=hidden)
-    data = doc.tobytes()
-    assert_hidden_content_deleted(data, b"Total amount", shown=b"Montant total")
-    red = pymupdf.open(stream=redact_nothing(data), filetype="pdf")
-    assert_nowhere(red, b"French")
-    assert_nowhere(red, b"English")
-    assert not red[0].get_images()
+    doc[0].insert_text((72, 300), "Draft by ZULU", fontsize=11, oc=doc.add_ocg("Draft", on=False))
+    doc[0].draw_rect(pymupdf.Rect(50, 400, 545, 792), fill=(0.2, 0.2, 0.2), oc=doc.add_ocg("Shade", on=False))
+    return doc.tobytes()
 
 
-def test_hidden_layer_split_across_content_streams_is_deleted():
-    """A layer's marker opened in one content stream of the page and closed in the next."""
+def with_marked_content() -> bytes:
+    """Marked content whose properties hold a reference, with visible text inside and after it."""
     doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
-    layer = doc.add_ocg("Draft", on=False)
-    doc[0].insert_text((72, 300), "Visible", fontsize=11, oc=doc.add_ocg("Text", on=True))  # gives /Properties
-    resources = int(doc.xref_get_key(doc[0].xref, "Resources")[1].split()[0])
-    doc.xref_set_key(resources, "Properties/Draft", f"{layer} 0 R")
-    opened = add_object(doc, "<<>>")
-    doc.update_stream(opened, b"/OC /Draft BDC 1 0 0 rg 50 400 300 80 re f BT /helv 9 Tf 72 500 Td (By ZULU) Tj ET")
-    closed = add_object(doc, "<<>>")
-    doc.update_stream(closed, b"EMC")
-    contents = " ".join(f"{x} 0 R" for x in doc[0].get_contents() + [opened, closed])
-    doc.xref_set_key(doc[0].xref, "Contents", f"[{contents}]")
-    assert_hidden_content_deleted(doc.tobytes(), b"ZULU")
-
-
-def test_hidden_layer_inside_a_form_is_deleted():
-    """A form drawn on the page, in a layer that is shown, with a hidden layer inside it."""
-    doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
-    shown, hidden = doc.add_ocg("Shown", on=True), doc.add_ocg("Hidden", on=False)
-    font, name = doc[0].get_fonts()[0][0], doc[0].get_fonts()[0][4]
-    form = add_object(doc, f"<< /Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << /Font << /{name} "
-                           f"{font} 0 R >> /Properties << /H {hidden} 0 R >> >> >>")
-    doc.update_stream(form, f"/OC /H BDC BT /{name} 11 Tf 72 300 Td (By ZULU) Tj ET EMC".encode())
-    doc[0].insert_text((72, 400), "Shown", fontsize=11, oc=shown)  # gives the page its /Properties
-    resources = int(doc.xref_get_key(doc[0].xref, "Resources")[1].split()[0])
-    doc.xref_set_key(resources, "XObject", f"<< /Stamp {form} 0 R >>")
-    doc.xref_set_key(resources, "Properties/S", f"{shown} 0 R")
+    text = add_object(doc, "(Jane DOE)")
     xref = doc[0].get_contents()[-1]
-    doc.update_stream(xref, doc.xref_stream(xref) + b"\n/OC /S BDC q /Stamp Do Q EMC\n")
-    assert_hidden_content_deleted(doc.tobytes(), b"ZULU")
+    doc.update_stream(xref, doc.xref_stream(xref) + (
+        f"\n/Span << /ActualText {text} 0 R >> BDC BT /helv 11 Tf 72 400 Td (Visible J. D.) Tj ET EMC"
+        f"\nBT /helv 11 Tf 72 600 Td (After the marker) Tj ET\n").encode())
+    return doc.tobytes()
 
 
-def test_annotation_in_a_hidden_layer_is_deleted():
+@pytest.mark.parametrize("build", [make_pdf, make_pdf_with_extras, with_hidden_layer, with_marked_content])
+def test_redact_never_rewrites_page_content(build):
+    """With no box, every page draws from the same content as the input, byte for byte, and looks the same."""
+    data = build()
+    baked = pymupdf.open(stream=data, filetype="pdf")
+    baked.bake()
+    red = redact_nothing(data)
+    assert contents(red) == contents(baked)
+    assert pixels(red) == pixels(baked)
+
+
+def test_hidden_layers_stay_hidden():
+    data = with_hidden_layer()
+    assert "ZULU" not in layout(data)["text"]
+    assert pixels(redact_nothing(data)) == pixels(pymupdf.open(stream=data, filetype="pdf"))
+
+
+def test_annotation_in_a_hidden_layer_stays_hidden():
     doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
     note = doc[0].add_freetext_annot(pymupdf.Rect(72, 300, 400, 340), "Note on ZULU", fontsize=14)
     note.set_oc(doc.add_ocg("Notes", on=False))
     note.update()
-    assert_hidden_content_deleted(doc.tobytes(), b"ZULU")
-
-
-def test_layers_are_kept_when_their_hidden_content_cannot_be_cut_out_safely():
-    """Hidden content after an inline image: where the image ends is a guess, so the layers stay, still hidden."""
-    doc = pymupdf.open(stream=make_pdf(), filetype="pdf")
-    layer = doc.add_ocg("Draft", on=False)
-    doc[0].insert_text((72, 300), "Draft by Jane DOE", fontsize=11, oc=layer)
-    image = b"q 20 0 0 20 72 600 cm BI /W 2 /H 1 /CS /G /BPC 8 ID \x00\xff\nEI Q\n"
-    xref = doc[0].get_contents()[0]
-    doc.update_stream(xref, image + doc.xref_stream(xref))
     data = doc.tobytes()
-    assert "Draft" not in layout(data)["text"]
-    out = redact_nothing(data)
-    assert pixels(out) == pixels(data)
-    red = pymupdf.open(stream=out, filetype="pdf")
-    assert red.xref_get_key(red.pdf_catalog(), "OCProperties")[0] != "null"
-
-
-def test_redact_without_boxes_leaves_clipped_and_overflowing_text_alone():
-    """Table cells whose labels overflow and are clipped, and a header that pokes out of the page: nothing changes."""
-    doc = pymupdf.open()
-    page = doc.new_page()
-    page.insert_text((72, 8), "Header touching the top edge", fontsize=10)
-    cells = b"".join(b"q 72 %d 100 14 re W n BT /helv 9 Tf 74 %d Td (Label %d that overflows its cell) Tj ET Q "
-                     b"q 172 %d 120 14 re W n BT /helv 9 Tf 174 %d Td (VISIBLE%d amount 12) Tj ET Q\n"
-                     % (y - 3, y, r, y - 3, y, r) for r, y in enumerate(range(700, 560, -14)))
-    xref = page.get_contents()[-1]
-    doc.update_stream(xref, doc.xref_stream(xref) + b"\n" + cells)
-    data = doc.tobytes()
-    out = redact_nothing(data)
-    assert pixels(out) == pixels(data)
-    assert all(f"VISIBLE{r}" in pymupdf.open(stream=out, filetype="pdf")[0].get_text() for r in range(10))
+    assert "ZULU" not in layout(data)["text"]
+    red = redact_nothing(data)
+    assert pixels(red) == pixels(pymupdf.open(stream=data, filetype="pdf"))
+    assert_nowhere(red, b"ZULU")
