@@ -203,12 +203,6 @@ def test_redact_keeps_only_what_draws_the_pages(hide):
     assert "NORTHWIND WORKSHOPS" in red[0].get_text()
 
 
-def redact_nothing(data: bytes) -> pymupdf.Document:
-    response = client.post("/redact", json={"pdf": base64.b64encode(data).decode(), "boxes": []})
-    assert response.status_code == 200
-    return pymupdf.open(stream=response.content, filetype="pdf")
-
-
 def pixels(doc: pymupdf.Document) -> list[bytes]:
     return [page.get_pixmap(dpi=50).samples for page in doc]
 
@@ -241,7 +235,7 @@ def test_redact_never_rewrites_page_content(build):
     data = build()
     baked = pymupdf.open(stream=data, filetype="pdf")
     baked.bake()
-    red = redact_nothing(data)
+    red = redact(data, [])
     assert contents(red) == contents(baked)
     assert pixels(red) == pixels(baked)
 
@@ -249,7 +243,7 @@ def test_redact_never_rewrites_page_content(build):
 def test_hidden_layers_stay_hidden():
     data = with_hidden_layer()
     assert "ZULU" not in layout(data)["text"]
-    assert pixels(redact_nothing(data)) == pixels(pymupdf.open(stream=data, filetype="pdf"))
+    assert pixels(redact(data, [])) == pixels(pymupdf.open(stream=data, filetype="pdf"))
 
 
 def test_annotation_in_a_hidden_layer_stays_hidden():
@@ -259,6 +253,6 @@ def test_annotation_in_a_hidden_layer_stays_hidden():
     note.update()
     data = doc.tobytes()
     assert "ZULU" not in layout(data)["text"]
-    red = redact_nothing(data)
+    red = redact(data, [])
     assert pixels(red) == pixels(pymupdf.open(stream=data, filetype="pdf"))
     assert_nowhere(red, b"ZULU")
