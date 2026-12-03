@@ -6,6 +6,7 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
+import server
 from server import app
 
 client = TestClient(app)
@@ -132,3 +133,50 @@ def test_redact_removes_bookmarks_fields_and_attachments():
     assert b"DOE" not in red.tobytes(garbage=4, expand=255)
     # The value of the field that was not redacted stays readable on the page.
     assert "151.67" in red[0].get_text()
+
+
+def make_damaged_pdf(damaged: int, annotated: bool = False) -> bytes:
+    """A one-page PDF naming Jane DOE whose cross-reference table sends object `damaged` to a wrong place in the file,
+    as some PDF writers do: 5 is the font of the text, 6 an object nothing uses, or the page's note when `annotated`."""
+    content = b"BT /F1 11 Tf 72 700 Td (Agreement with Jane DOE) Tj ET"
+    objects = {
+        1: "<</Type/Catalog/Pages 2 0 R>>",
+        2: "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        3: "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>"
+           + ("/Annots[6 0 R]" if annotated else "") + ">>",
+        4: f"<</Length {len(content)}>>\nstream\n{content.decode()}\nendstream",
+        5: "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        6: "<</Type/Annot/Subtype/Text/Rect[400 700 420 720]/Contents(note)>>",
+    }
+    out, offsets = bytearray(b"%PDF-1.4\n"), {}
+    for number, body in objects.items():
+        offsets[number] = len(out)
+        out += f"{number} 0 obj\n{body}\nendobj\n".encode()
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    for number in objects:
+        out += f"{3 if number == damaged else offsets[number]:010d} 00000 n \n".encode()
+    out += f"trailer\n<</Size {len(objects) + 1}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+@pytest.mark.parametrize("damaged, annotated", [(6, False), (6, True), (5, False)])
+def test_redact_removes_the_text_of_a_damaged_pdf(damaged, annotated):
+    # Rebuilt by MuPDF during the redaction, a damaged PDF can come back with the text still under the box.
+    data = make_damaged_pdf(damaged, annotated)
+    got = layout(data)
+    start = got["text"].index("Jane DOE")
+    content = redact(data, [box(got["chars"], start, start + len("Jane DOE"), texts=["[Person]"])])[0].get_text()
+    assert "DOE" not in content and "Jane" not in content
+    assert "Agreement with" in content and "[Person]" in content
+
+
+
+def test_redact_refuses_a_file_rebuilt_during_the_redaction(monkeypatch):
+    # Without the rewrite on opening, the damaged font is only met during the redaction: nothing must come back.
+    monkeypatch.setattr(server, "open_pdf", lambda data: pymupdf.open(stream=data, filetype="pdf"))
+    data = make_damaged_pdf(5)
+    got = layout(data)
+    start = got["text"].index("Jane DOE")
+    payload = {"pdf": base64.b64encode(data).decode(), "boxes": [box(got["chars"], start, start + len("Jane DOE"))]}
+    assert client.post("/redact", json=payload).status_code == 500
