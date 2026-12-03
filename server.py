@@ -3,11 +3,16 @@
 POST /layout?max_pages=N  body: the PDF -> {"pages": [...], "text": "...", "chars": [...]}
 POST /redact              {"pdf": base64, "boxes": [...]} -> the redacted PDF (application/pdf)
 
-Stateless: the PDF comes with each call and nothing is kept or logged. The API is described in README.md.
+Stateless: the PDF comes with each call and nothing is kept. Each call logs one line, without anything it received.
+The API is described in README.md.
 """
 
 import base64
 import binascii
+import logging
+import time
+import traceback
+from contextlib import contextmanager
 
 import orjson
 import pymupdf
@@ -17,6 +22,12 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 app = FastAPI(title="pdf-redaction-service", docs_url=None, redoc_url=None, openapi_url=None)
+logging.basicConfig(format="%(levelname)s %(message)s")
+log = logging.getLogger("pdf-redaction-service")
+log.setLevel(logging.INFO)
+# MuPDF prints its own errors and warnings, which can quote the document (a font name, a word of a broken page).
+pymupdf.TOOLS.mupdf_display_errors(False)
+pymupdf.TOOLS.mupdf_display_warnings(False)
 
 # Character boxes of two neighbouring lines overlap by about 1 pt and MuPDF removes every character that touches the
 # redaction rectangle: without a margin the bottom of the line above would go too. Trimming 15 % at the top and the
@@ -147,6 +158,30 @@ def redact(data: bytes, boxes: list[Box]) -> bytes:
         doc.close()
 
 
+@contextmanager
+def logged(route: str, size: int, boxes: int | None = None):
+    """One line per call: the answer, the size of the PDF, the number of boxes and the time taken. An unexpected error
+    is logged by its type and where it was raised, never by its message, which may quote the document, and answered
+    500 without a traceback."""
+    start = time.monotonic()
+    status, error = 200, ""
+    try:
+        yield
+    except HTTPException as refused:
+        status = refused.status_code
+        raise
+    except Exception as unexpected:
+        status = 500
+        frames = traceback.extract_tb(unexpected.__traceback__)
+        here = [f for f in frames if f.filename == __file__] or frames
+        error = f", {type(unexpected).__name__} in {frames[-1].name} (line {here[-1].lineno}, {here[-1].name})"
+        raise HTTPException(500, "internal error") from None
+    finally:
+        counts = f"{size // 1024} KB" + (f", {boxes} boxes" if boxes is not None else "")
+        line = f"{route} {status}: {counts}, {(time.monotonic() - start) * 1000:.0f} ms{error}"
+        (log.error if status == 500 else log.info)(line)
+
+
 @app.get("/health")
 async def health():
     return {"ok": True}
@@ -154,14 +189,18 @@ async def health():
 
 @app.post("/layout")
 async def layout_route(request: Request, max_pages: int | None = None):
-    result = await run_in_threadpool(layout, await request.body(), max_pages)
-    return Response(orjson.dumps(result), media_type="application/json")
+    data = await request.body()
+    with logged("layout", len(data)):
+        body = orjson.dumps(await run_in_threadpool(layout, data, max_pages))
+    return Response(body, media_type="application/json")
 
 
 @app.post("/redact")
 def redact_route(request: RedactRequest):
-    try:
-        data = base64.b64decode(request.pdf, validate=True)
-    except binascii.Error:
-        raise HTTPException(400, "pdf must be base64-encoded")
-    return Response(redact(data, request.boxes), media_type="application/pdf")
+    with logged("redact", len(request.pdf) * 3 // 4, len(request.boxes)):
+        try:
+            data = base64.b64decode(request.pdf, validate=True)
+        except binascii.Error:
+            raise HTTPException(400, "pdf must be base64-encoded")
+        out = redact(data, request.boxes)
+    return Response(out, media_type="application/pdf")
