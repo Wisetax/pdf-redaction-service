@@ -61,6 +61,8 @@ Each box is trimmed by 15 % at the top and at the bottom before redaction, so th
 
 400 when the PDF is unreadable, when `pdf` is not base64, or when a box names a page that does not exist.
 
+A damaged file is rewritten when it is opened, by `/layout` and `/redact` alike, so that MuPDF does not rebuild it during the redaction and lose the removal of the text. If a rebuild happens anyway, the answer is 500 instead of the PDF.
+
 ### `GET /health`
 
 `{"ok": true}`.

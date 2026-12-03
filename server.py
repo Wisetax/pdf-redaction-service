@@ -36,8 +36,17 @@ def open_pdf(data: bytes) -> pymupdf.Document:
     if doc.needs_pass:
         doc.close()
         raise HTTPException(400, "password-protected PDF")
-    doc.bake()
-    return doc
+    # Written once and reopened before anything is changed, keeping only the objects the document uses. A damaged
+    # file is rebuilt here, while there is nothing to lose: rebuilt later, during /redact, it can lose the removal of
+    # the text, and an unused broken object made scrub() fail.
+    try:
+        cleaned = pymupdf.open(stream=doc.tobytes(garbage=1), filetype="pdf")
+    except Exception:
+        raise HTTPException(400, "unreadable PDF")
+    finally:
+        doc.close()
+    cleaned.bake()
+    return cleaned
 
 
 def layout(data: bytes, max_pages: int | None = None) -> dict:
@@ -127,7 +136,13 @@ def redact(data: bytes, boxes: list[Box]) -> bytes:
         doc.set_toc([])
         doc.set_page_labels([])
         doc.scrub(clean_pages=False, hidden_text=False)
-        return doc.tobytes(garbage=4, deflate=True)
+        out = doc.tobytes(garbage=4, deflate=True)
+        # A file rebuilt by MuPDF during the redaction may still hold the text under the boxes. open_pdf rewrites the
+        # file so that this does not happen: if it does anyway, nothing is returned. Without that rewrite, files
+        # repaired on opening would be refused here too.
+        if doc.is_repaired:
+            raise HTTPException(500, "redaction did not apply")
+        return out
     finally:
         doc.close()
 
