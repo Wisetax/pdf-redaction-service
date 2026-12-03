@@ -191,8 +191,8 @@ async def health():
 async def layout_route(request: Request, max_pages: int | None = None):
     data = await request.body()
     with logged("layout", len(data)):
-        result = await run_in_threadpool(layout, data, max_pages)
-    return Response(orjson.dumps(result), media_type="application/json")
+        body = orjson.dumps(await run_in_threadpool(layout, data, max_pages))
+    return Response(body, media_type="application/json")
 
 
 @app.post("/redact")
