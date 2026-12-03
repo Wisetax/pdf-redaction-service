@@ -180,3 +180,25 @@ def test_redact_refuses_a_file_rebuilt_during_the_redaction(monkeypatch):
     start = got["text"].index("Jane DOE")
     payload = {"pdf": base64.b64encode(data).decode(), "boxes": [box(got["chars"], start, start + len("Jane DOE"))]}
     assert client.post("/redact", json=payload).status_code == 500
+
+
+def test_each_call_logs_one_line_without_what_it_received(caplog):
+    data = make_pdf()
+    got = layout(data)
+    start = got["text"].index("Jane DOE")
+    redact(data, [box(got["chars"], start, start + len("Jane DOE"), texts=["[Person]"])])
+    lines = [r.getMessage() for r in caplog.records if r.name == "pdf-redaction-service"]
+    assert [line.split(":")[0] for line in lines] == ["layout 200", "redact 200"]
+    assert "1 boxes" in lines[1]
+    assert not any(word in line for line in lines for word in ("Jane", "DOE", "NORTHWIND", "Person"))
+
+
+def test_an_unexpected_error_is_logged_by_its_type_only(caplog, monkeypatch):
+    def fail(data, boxes):
+        raise RuntimeError("cannot read Jane DOE")
+
+    monkeypatch.setattr(server, "redact", fail)
+    response = client.post("/redact", json={"pdf": base64.b64encode(make_pdf()).decode(), "boxes": []})
+    assert response.status_code == 500 and "DOE" not in response.text
+    [line] = [r.getMessage() for r in caplog.records if r.name == "pdf-redaction-service"]
+    assert line.startswith("redact 500:") and "RuntimeError in fail" in line and "DOE" not in line

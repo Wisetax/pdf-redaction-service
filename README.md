@@ -2,7 +2,7 @@
 
 A small stateless HTTP service that reads the text layout of a PDF and applies true redactions to it, built on [PyMuPDF](https://github.com/pymupdf/PyMuPDF).
 
-Nothing is stored between calls and nothing the service receives is logged.
+Nothing is stored between calls. Each call logs one line, with nothing the service received: the route, the answer, the size of the PDF, the number of boxes and the time taken. An unexpected error is logged by its type and where it was raised, not by its message, and answered 500.
 
 ## Licence
 
